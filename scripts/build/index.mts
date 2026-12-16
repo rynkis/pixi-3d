@@ -67,6 +67,8 @@ directories.forEach((directory) => {
         '**/__docs__/**',
       ],
     })
+    // glob returns backslash paths on Windows, which break the slash-based backend filters below
+    .map((file) => file.replace(/\\/g, '/'))
     .sort((a, b) => a.localeCompare(b));
 
   writeBarrel(

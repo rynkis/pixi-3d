@@ -7,9 +7,7 @@ import { RenderPassBit } from '../render-passes/RenderPass';
 import type { RenderSession } from '../render-passes/RenderSession';
 import { cascadeCountFor, castsShadowThisFrame } from '../render-passes/shadow/shadowPassUtils';
 import { ShadowRenderPassBase } from '../render-passes/shadow/ShadowRenderPassBase';
-import { baseColorTextureBit } from '../shader/bits/baseColorTextureBit';
 import { shadowDepthClampBit } from '../shader/bits/shadowDepthClampBit';
-import type { ShaderBit } from '../shader/ShaderBit';
 import { bindBatchStorage } from './renderForwardBatchesGl';
 import type { View3DPipeGl } from './View3DPipeGl';
 
@@ -17,27 +15,6 @@ interface ShadowRenderPassGlOptions {
   renderer: WebGLRenderer;
   shadowMapHandle: DepthHandle;
 }
-
-/**
- * Cuts out transparent texels so a textured quad (character / panel billboard) casts an alpha
- * silhouette rather than a full rectangle. Reads the mesh's own baseColor texture through the
- * engine's `baseColorTextureBit`; the cutoff is fixed since the shadow only needs opaque-vs-transparent.
- *
- * The shadow pass's own bits run after its `level` filter and are never dropped, so this adds the
- * fixed discard on top of the material's own `'cutout'` bits such as `alphaMaskBit`.
- */
-const shadowAlphaCutoutBit: ShaderBit = {
-  name: 'shadowAlphaCutout',
-  level: 'cutout',
-  requires: [baseColorTextureBit],
-  gl: {
-    fragment: {
-      material: /* glsl */ `
-  if (baseTex.a < 0.5) discard;
-`,
-    },
-  },
-};
 
 /**
  * WebGL drops the shader's unread `uShadowMap` sampler and pixi binds only active uniforms, so the
@@ -64,7 +41,7 @@ export class ShadowRenderPassGl extends ShadowRenderPassBase<View3DPipeGl, Shado
       level: 'cutout',
       descriptor: {
         state: shadowState,
-        shaderDescriptor: { bitsGl: [shadowDepthClampBit, shadowAlphaCutoutBit] },
+        shaderDescriptor: { bitsGl: [shadowDepthClampBit] },
       },
     });
   }
