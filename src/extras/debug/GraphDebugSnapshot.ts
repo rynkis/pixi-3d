@@ -364,7 +364,7 @@ export interface GraphDebugDrawSnapshot {
   /**
    * How the command binds materials: `'direct'` binds one material's own group, `'merged'` one
    * group for every material of a texture set, each instance reading its own row, and
-   * `'no-material'` none, for a pass with a shader of its own
+   * `'no-material'` none, for a draw whose shader reads no material
    */
   form: 'direct' | 'merged' | 'no-material';
   /** Indices drawn per instance */
@@ -377,7 +377,11 @@ export interface GraphDebugDrawSnapshot {
   firstInstance: number;
   /** Original instances assigned to this command by the batcher */
   sourceInstanceCount: number;
-  /** Surviving instances when CPU-visible; null when the count only exists in a GPU-written buffer */
+  /**
+   * Surviving instances when CPU-visible; null when the count only exists in a GPU-written buffer
+   *
+   * In a shadow pass with several lights or cascades, it's the count of the last cascade culled this frame.
+   */
   drawnInstanceCount: number | null;
   /**
    * How `drawnInstanceCount` was obtained: an exact CPU count, a CPU rerun of the GPU cull, or not at
@@ -768,9 +772,11 @@ function captureBatchPass(
     bodyCount < passData.commandList.count ? passData.drawData.drawCalls[bodyCount * 5 + 4] : drawn.length;
   const tailMeshIds = drawn.slice(tailStart).flatMap((mesh) => (mesh ? [mesh.uid] : []));
 
-  const result = cullResultFor(pass, batch);
-  const args = result ? result.indirectDrawData.drawCalls : passData.drawData.drawCalls;
   const webGpu = pass.pipe.renderer.type === RendererType.WEBGPU;
+  const result =
+    cullResultFor(pass, batch) ??
+    (webGpu && bit === RenderPassBit.SHADOW ? lastCulledShadowResult(view.lights, batch) : undefined);
+  const args = result ? result.indirectDrawData.drawCalls : passData.drawData.drawCalls;
   const forward = forwardConfig(pass);
   let lastBundleDirtyId: number | null = null;
   let scheduledBundleDirtyId: number | null = null;
@@ -804,7 +810,7 @@ function captureBatchPass(
   const previousState = previous.get(key);
   const drawBuild = compareDrawBuildState(previousState, state);
   const bundle = compareBundleState(previousState, state, drawBuild);
-  const producer = resolveCullProducer(batch.cull, webGpu && forward?.sort !== 'distance' && !result?.direct);
+  const producer = resolveCullProducer(batch, webGpu && forward?.sort !== 'distance' && !result?.direct);
   let mirroredDrawCounts: Uint32Array | null = null;
   if (producer === 'gpu' && forward) {
     mirroredDrawCounts = mirrorCullDrawCounts(passData, batch, drawn, view.camera.cullFrustum.planesData);
@@ -846,6 +852,24 @@ interface CullingPass {
  */
 function cullResultFor(pass: GraphRenderPass, batch: Mesh3DBatch): CullResult | undefined {
   return (pass as CullingPass).cullResults?.get(batch);
+}
+
+/**
+ * The result of the last cascade drawn this frame, to match WebGL, whose draws rewrite the counts in place so they
+ * end the frame as that cascade's
+ */
+function lastCulledShadowResult(lights: readonly Light[], batch: Mesh3DBatch): CullResult | undefined {
+  let last: CullResult | undefined;
+  for (let i = 0; i < lights.length; i++) {
+    const light = lights[i];
+    const data: ShadowDataGpu | null = light._gpuShadowData;
+    if (!data?.cullResults || !castsShadowThisFrame(light)) continue;
+    const cascadeCount = cascadeCountFor(light);
+    for (let c = 0; c < cascadeCount; c++) {
+      if (data.cascades?.[c]?.needsRender) last = data.cullResults.get(batch, c);
+    }
+  }
+  return last;
 }
 
 /**

@@ -7,12 +7,10 @@ import { RenderPassBit } from '../render-passes/RenderPass';
 import type { RenderSession } from '../render-passes/RenderSession';
 import { cascadeCountFor, castsShadowThisFrame } from '../render-passes/shadow/shadowPassUtils';
 import { ShadowRenderPassBase } from '../render-passes/shadow/ShadowRenderPassBase';
-import { instanceFetchBitGl } from '../shader/bits/instanceFetchBitGl';
-import { materialBindingsBit } from '../shader/bits/materialBindingsBit';
-import { getUvsBit } from '../shader/bits/uvsBit';
+import { baseColorTextureBit } from '../shader/bits/baseColorTextureBit';
+import { shadowDepthClampBit } from '../shader/bits/shadowDepthClampBit';
 import type { ShaderBit } from '../shader/ShaderBit';
-import type { ShaderBitTemplate } from '../shader/ShaderBitTemplate';
-import { shadowGlobalBitGl } from './shader/shadowGlobalBitGl';
+import { bindBatchStorage } from './renderForwardBatchesGl';
 import type { View3DPipeGl } from './View3DPipeGl';
 
 interface ShadowRenderPassGlOptions {
@@ -22,67 +20,31 @@ interface ShadowRenderPassGlOptions {
 
 /**
  * Cuts out transparent texels so a textured quad (character / panel billboard) casts an alpha
- * silhouette rather than a full rectangle. Reads the mesh's own baseColor texture via the batch
- * material bindings; the cutoff is fixed since the shadow only needs opaque-vs-transparent.
+ * silhouette rather than a full rectangle. Reads the mesh's own baseColor texture through the
+ * engine's `baseColorTextureBit`; the cutoff is fixed since the shadow only needs opaque-vs-transparent.
+ *
+ * The shadow pass's own bits run after its `level` filter and are never dropped, so this adds the
+ * fixed discard on top of the material's own `'cutout'` bits such as `alphaMaskBit`.
  */
 const shadowAlphaCutoutBit: ShaderBit = {
   name: 'shadowAlphaCutout',
-  interStage: { vUV: 'vec2<f32>' },
-  textures: ['baseColor'],
+  level: 'cutout',
+  requires: [baseColorTextureBit],
   gl: {
     fragment: {
       material: /* glsl */ `
-  if (texture(uMaterialTexture0, vUV).a < 0.5) discard;
+  if (baseTex.a < 0.5) discard;
 `,
     },
   },
 };
 
-/** Declares `normal` and `tangent`, which depth doesn't need, because the skinning and morph bits write them */
-const shadowGlVertexTemplate = `#version 300 es
-
-{{header}}
-
-void main() {
-  mat4 modelMatrix;
-
-  vec4 position;
-  vec3 normal = vec3(0.0);
-  vec3 tangent = vec3(0.0);
-  vec2 uv = vec2(0.0);
-
-  {{input}}
-
-  vec4 worldPosition = modelMatrix * position;
-  gl_Position = uViewProjectionMatrix * worldPosition;
-
-  vUV = uv;
-
-  {{end}}
-}`;
-
-const shadowGlFragmentTemplate = `#version 300 es
-out vec4 fragColor;
-
-{{header}}
-
-void main() {
-    {{material}}
-
-    fragColor = vec4(0.);
-}`;
-
-const shadowTemplateGl: ShaderBitTemplate = {
-  bindGroups: [{ name: 'global', ubo: true }, 'camera', 'batch'],
-  gl: {
-    vertex: shadowGlVertexTemplate,
-    fragment: shadowGlFragmentTemplate,
-  },
-};
-
 /**
- * The descriptor turns off the `globalBitGl` that `compileShader` adds, whose bindings would clash with
- * `shadowGlobalBitGl`
+ * WebGL drops the shader's unread `uShadowMap` sampler and pixi binds only active uniforms, so the
+ * live map is never bound for sampling while the pass renders into it; WebGPU swaps in `DEPTH_EMPTY`
+ *
+ * The pass culls no faces: billboard quads face the camera, not the light, so their depth rides on
+ * back faces that light-space culling would drop.
  * @internal
  */
 export class ShadowRenderPassGl extends ShadowRenderPassBase<View3DPipeGl, ShadowData> {
@@ -99,20 +61,10 @@ export class ShadowRenderPassGl extends ShadowRenderPassBase<View3DPipeGl, Shado
       description: 'Renders shadow-casting scene geometry into each light shadow map.',
       bit: RenderPassBit.SHADOW,
       shadowMapHandle: options.shadowMapHandle,
+      level: 'cutout',
       descriptor: {
-        shaderDescriptor: {
-          bitsGl: [
-            shadowGlobalBitGl,
-            instanceFetchBitGl,
-            getUvsBit('float32x2'),
-            materialBindingsBit([shadowAlphaCutoutBit], 'merged'),
-            shadowAlphaCutoutBit,
-          ],
-          template: shadowTemplateGl,
-          includeGlobal: false,
-          overrides: { HAS_UVS: 1 },
-        },
         state: shadowState,
+        shaderDescriptor: { bitsGl: [shadowDepthClampBit, shadowAlphaCutoutBit] },
       },
     });
   }
@@ -155,7 +107,8 @@ export class ShadowRenderPassGl extends ShadowRenderPassBase<View3DPipeGl, Shado
           list: list,
           globalBindGroup: bindGroup,
           passBit: this.bit,
-          bindsMaterial: true,
+          batch,
+          view3d,
         });
       }
     }
@@ -182,11 +135,7 @@ export class ShadowRenderPassGl extends ShadowRenderPassBase<View3DPipeGl, Shado
           const list = batch.drawLists[this.bit];
           if (!list || list.view.count === 0) continue;
 
-          bindGroup.setResource(batch.storeBuffer.texture.source, 'uMeshStoreTexture');
-          if (list.glData.indexTexture) {
-            bindGroup.setResource(list.glData.indexTexture.texture.source, 'uRenderInstanceTexture');
-          }
-
+          bindBatchStorage(session, batch, list);
           batcher.draw(this.pipe.renderer, list, batch, frustum, slot.cameraData);
         }
       }

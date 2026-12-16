@@ -1,3 +1,4 @@
+import { Point } from 'pixi.js';
 import type { RenderTarget, TextureSource } from 'pixi.js';
 
 import { Matrix4 } from '../../../math/matrix/Matrix4';
@@ -37,10 +38,15 @@ import type { CascadeSlot, ShadowQuality } from './shadowPassUtils';
 
 const tempEyeMatrix = new Matrix4();
 const tempEye = new Vector3();
+const tempFrameSize = new Point();
 
 const _scratchSphere = new Sphere();
 const _scratchBox = new Box();
 const _scratchVec = new Vector3();
+
+/** Where the far and near planes start in `Frustum.planesData`, in `Frustum.getPlane` order */
+const FAR_PLANE_OFFSET = 16;
+const NEAR_PLANE_OFFSET = 20;
 
 const DEFAULT_SHADOW_BIAS = 0.001;
 /** Default `shadow.normalBias` of a spot light, which `LightShadow.normalBias` in `Light.ts` states */
@@ -248,6 +254,7 @@ export abstract class ShadowRenderPassBase<
     return (cascades[cascadeIndex] ??= {
       cameraData: new CameraData(),
       bias: 0,
+      biasScale: 1,
       normalBias: 0,
       mapSize: 0,
       cascadeCount: 0,
@@ -257,17 +264,24 @@ export abstract class ShadowRenderPassBase<
   }
 
   /**
-   * Writes a fitted cascade's matrices and cull volume into its camera data, so a cascade throttled
-   * off later frames keeps a frustum that matches its frozen matrices
+   * Writes a fitted cascade's matrices and cull volume into its camera data, so a cascade throttled off later frames
+   * keeps a frustum that matches its frozen matrices. An orthographic map culls with its far plane in place of its near
+   * plane, since `shadowDepthClampBit` draws casters past the near plane. A plane with a zero normal in its place turns
+   * into NaN in `transformFrustumToBatch`
    */
-  protected _commitCascadeCamera(slot: CascadeSlot, view: Matrix4, projection: Matrix4): void {
+  protected _commitCascadeCamera(slot: CascadeSlot, view: Matrix4, projection: Matrix4, mapSize: number): void {
     tempEyeMatrix.getInverse(view);
     tempEyeMatrix.extractPosition(tempEye);
 
     const cameraData = slot.cameraData;
 
-    cameraData.set(tempEye, view, projection);
+    tempFrameSize.set(mapSize, mapSize);
+    cameraData.set(tempEye, view, projection, tempFrameSize);
     cameraData.frustum.setFromProjectionMatrix(cameraData.viewProjection);
+
+    if (projection.elements[15] === 1) {
+      cameraData.frustum.planesData.copyWithin(NEAR_PLANE_OFFSET, FAR_PLANE_OFFSET, FAR_PLANE_OFFSET + 4);
+    }
   }
 
   /**
@@ -293,7 +307,7 @@ export abstract class ShadowRenderPassBase<
         const renderSkip = cascadeRenderSkip(updateRateFor(update, 0), this._frameCount, forceUpdate);
         if (!renderSkip) {
           updatePointShadowMatrices(point, f, inverseLightMatrix, lightProjectionMatrix, this._applyZRangeFix);
-          this._commitCascadeCamera(slot, inverseLightMatrix, lightProjectionMatrix);
+          this._commitCascadeCamera(slot, inverseLightMatrix, lightProjectionMatrix, mapSize);
           slot.normalBias = light.shadow.normalBias ?? 0.02;
         }
         slot.bias = bias;
@@ -312,20 +326,26 @@ export abstract class ShadowRenderPassBase<
       if (!renderSkip) {
         if (light.type === 'spot') {
           updateSpotShadowMatrices(light as SpotLight, inverseLightMatrix, lightProjectionMatrix, this._applyZRangeFix);
-          this._commitCascadeCamera(slot, inverseLightMatrix, lightProjectionMatrix);
+          this._commitCascadeCamera(slot, inverseLightMatrix, lightProjectionMatrix, mapSize);
           slot.normalBias = light.shadow.normalBias ?? SPOT_SHADOW_NORMAL_BIAS;
         } else {
           const bounds = light.shadow.bounds ?? this._resolveAutoShadowBounds(light, view3d, mapSize);
           if (bounds !== undefined && !bounds.isEmpty()) {
             inverseLightMatrix.getInverse(light.worldTransform);
-            computeFixedBoxMatrix(bounds, inverseLightMatrix, lightProjectionMatrix, mapSize, this._applyZRangeFix);
-            this._commitCascadeCamera(slot, inverseLightMatrix, lightProjectionMatrix);
+            slot.biasScale = computeFixedBoxMatrix(
+              bounds,
+              inverseLightMatrix,
+              lightProjectionMatrix,
+              mapSize,
+              this._applyZRangeFix,
+            );
+            this._commitCascadeCamera(slot, inverseLightMatrix, lightProjectionMatrix, mapSize);
             slot.normalBias = this._resolveNormalBias(light, lightProjectionMatrix, mapSize);
           }
         }
       }
 
-      slot.bias = bias;
+      slot.bias = bias * slot.biasScale;
       slot.mapSize = mapSize;
       slot.cascadeCount = 0;
       slot.splits = null;
@@ -353,12 +373,19 @@ export abstract class ShadowRenderPassBase<
 
       if (!renderSkip) {
         const splitNear = c === 0 ? camera.near : splits[c - 1];
-        computeCascadeMatrix(camera, splitNear, splits[c], lightProjectionMatrix, mapSize, this._applyZRangeFix);
-        this._commitCascadeCamera(slot, inverseLightMatrix, lightProjectionMatrix);
+        slot.biasScale = computeCascadeMatrix(
+          camera,
+          splitNear,
+          splits[c],
+          lightProjectionMatrix,
+          mapSize,
+          this._applyZRangeFix,
+        );
+        this._commitCascadeCamera(slot, inverseLightMatrix, lightProjectionMatrix, mapSize);
         slot.normalBias = this._resolveNormalBias(light, lightProjectionMatrix, mapSize);
       }
 
-      slot.bias = bias;
+      slot.bias = bias * slot.biasScale;
       slot.mapSize = mapSize;
       slot.cascadeCount = c === 0 && cascadeCount > 1 ? cascadeCount : 0;
       if (c > 0) slot.splits = null;

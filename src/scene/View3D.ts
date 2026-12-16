@@ -102,8 +102,8 @@ export type ToneMapping = 'aces' | 'reinhard' | 'uncharted2' | 'none' | 'custom'
  * How a view or a {@link BatchedMesh3D} skips what's outside the camera's view
  *
  * - `'gpu'`: culls on the GPU, off the main thread. WebGL, and Safari or any iOS browser for all
- *   but very large batches, cull on the CPU instead. So do blended meshes, which draw sorted back
- *   to front.
+ *   but very large batches, cull on the CPU instead. So do a small view or batch, where that costs
+ *   less, and blended meshes, which draw sorted back to front.
  * - `'cpu'`: culls on the CPU every frame. Can suit a frame that waits on the GPU.
  * - `'off'`: draws everything. Suits a scene that always fits in view.
  *
@@ -141,6 +141,9 @@ const FOG_BITS: Record<FogType, ShaderBit> = {
 
 /** Depth of the near plane after projection: camera projections run from -1 at `near` to 1 at `far` */
 const NEAR_PLANE_NDC_Z = -1;
+
+/** The last value a view took for its `_shaderVersion`; one counter for every view, so no two share one */
+let shaderVersionCount = 0;
 
 const _screenMatrix2D = new Matrix();
 const _screenPoint = new Point();
@@ -790,6 +793,12 @@ export class View3D<TRoot extends Container3D = Container3D> extends ViewContain
    * @internal
    */
   public _hasShadows = false;
+  /**
+   * Takes a new value when a view setting that picks a shader bit changes; unique across views, so a
+   * mesh's pass entry (`MeshPassCache.isStaleFor`) goes stale on a change or a move to another view
+   * @internal
+   */
+  public _shaderVersion = ++shaderVersionCount;
   /** @internal */
   public _bonePit = new BonePit();
 
@@ -1589,6 +1598,7 @@ export class View3D<TRoot extends Container3D = Container3D> extends ViewContain
 
   /** Refills each user batch's `_dirtyIndices` from the start, since appending every index could run past its end */
   private _invalidateMaterialShaders(): void {
+    this._shaderVersion = ++shaderVersionCount;
     const meshes = this.meshes.items;
     for (let i = 0; i < meshes.length; i++) meshes[i]._markBatchDirty();
 

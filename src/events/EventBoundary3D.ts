@@ -265,6 +265,14 @@ export class EventBoundary3D {
   private _movePickToken: unknown = TOKEN_NONE;
   private _movePick3D: Container3D | null = null;
 
+  /**
+   * The `nativeEvent` of a View entry whose 3D `mouseover` was stopped, reset on every entry; pixi
+   * sends the View's own `mouseover` in a later dispatch, which the constructor's listener stops
+   */
+  private _stoppedMouseOverToken: unknown = TOKEN_NONE;
+  /** As `_stoppedMouseOverToken`, for a View exit's `mouseout` */
+  private _stoppedMouseOutToken: unknown = TOKEN_NONE;
+
   private _cursorFallback: Cursor | (string & {}) | undefined;
 
   /** The hit behind `_currentPick3D`; `_raycast` never writes it, so a listener's call can't change `hit3D` */
@@ -278,7 +286,6 @@ export class EventBoundary3D {
   private readonly _scratchLocalRay = new Ray();
   private readonly _scratchNormalMatrix = new Matrix4();
   private readonly _scratchWorldPoint = new Vector3();
-  private readonly _scratchCenter = new Vector3();
   private readonly _scratchHit: HitResult3D = createHitResult3D();
   /** Apart from the pick loop's scratch, which holds live values while the clip tests run */
   private readonly _scratchClipRay = new Ray();
@@ -297,6 +304,12 @@ export class EventBoundary3D {
     for (const type of POINTER_EVENT_TYPES) {
       view.on(type, (event: FederatedPointerEvent) => this._dispatch3DEvent(type, event));
     }
+    view.on('mouseover', (event: FederatedPointerEvent) => {
+      if (event.nativeEvent === this._stoppedMouseOverToken) this._stopViewPropagation(event);
+    });
+    view.on('mouseout', (event: FederatedPointerEvent) => {
+      if (event.nativeEvent === this._stoppedMouseOutToken) this._stopViewPropagation(event);
+    });
     view.on('wheel', (event: FederatedWheelEvent) => this._forwardToPick(event, 'wheel', this._currentPick3D));
     view.on('globalpointermove', (event: FederatedPointerEvent) => this._dispatchGlobalMove(event));
   }
@@ -319,6 +332,8 @@ export class EventBoundary3D {
     this._hitAreaShape = null;
     this._movePick3D = null;
     this._movePickToken = TOKEN_NONE;
+    this._stoppedMouseOverToken = TOKEN_NONE;
+    this._stoppedMouseOutToken = TOKEN_NONE;
     this._clipVolumeCount = 0;
   }
 
@@ -436,13 +451,17 @@ export class EventBoundary3D {
 
   /**
    * Compares hits by world distance, since each node's local `t` is in its own units; the ancestor
-   * walk runs last, only for a hit that beats the best so far
+   * walk runs last, only for a hit that beats the best so far. The bounds test inlines
+   * `Ray#distanceSqToPoint`, as it runs for every listed node
    */
   private _pickWithWorldRay(worldRay: Ray, out: RaycastHit3D): boolean {
     const list = this._interactiveList;
     const ox = worldRay.origin.x;
     const oy = worldRay.origin.y;
     const oz = worldRay.origin.z;
+    const dirX = worldRay.direction.x;
+    const dirY = worldRay.direction.y;
+    const dirZ = worldRay.direction.z;
     const clipStamp = this._clipVolumeCount > 0 ? ++_clipPickStamp : 0;
 
     let bestDistance = Infinity;
@@ -457,9 +476,14 @@ export class EventBoundary3D {
       if (node._worldVisible === 0) continue;
 
       const wt = node.worldTransform.elements;
-      this._scratchCenter.set(wt[12], wt[13], wt[14]);
-      const radiusSq = hitVolumeBoundingRadiusSq(volume) * node._getWorldScaleSq();
-      if (worldRay.distanceSqToPoint(this._scratchCenter) > radiusSq) continue;
+      const cx = wt[12] - ox;
+      const cy = wt[13] - oy;
+      const cz = wt[14] - oz;
+      const along = Math.max(cx * dirX + cy * dirY + cz * dirZ, 0);
+      const px = cx - dirX * along;
+      const py = cy - dirY * along;
+      const pz = cz - dirZ * along;
+      if (px * px + py * py + pz * pz > hitVolumeBoundingRadiusSq(volume) * node._getWorldScaleSq()) continue;
 
       if (clipStamp !== 0 && !this._passesClipPrefilter(node, worldRay, clipStamp)) continue;
 
@@ -587,6 +611,7 @@ export class EventBoundary3D {
       case 'pointerout': {
         const record = this._pointerRecords.get(event.pointerId);
         let stopped = false;
+        this._stoppedMouseOutToken = TOKEN_NONE;
         if (record) {
           record.lastEventTime = event.timeStamp;
           const prev = record.overPath ? findMountedTarget3D(record.overPath) : null;
@@ -598,7 +623,7 @@ export class EventBoundary3D {
           if (prev) {
             const isMouse = event.pointerType === 'mouse' || event.pointerType === 'pen';
             stopped = this._emit3DChain(event, 'pointerout', prev);
-            if (isMouse) this._emit3DChain(event, 'mouseout', prev);
+            if (isMouse && this._emit3DChain(event, 'mouseout', prev)) this._stoppedMouseOutToken = event.nativeEvent;
             this._emitEnterLeaveWalk(event, prev, null, false, isMouse);
           }
           if (record.heldPressCount === 0) this._freePointerRecord(event.pointerId, record);
@@ -612,6 +637,7 @@ export class EventBoundary3D {
 
       case 'pointerover': {
         const pick = this._currentPick3D;
+        this._stoppedMouseOverToken = TOKEN_NONE;
         if (!pick) {
           this._writeFields(event, null, null);
           return;
@@ -620,7 +646,7 @@ export class EventBoundary3D {
         const isMouse = event.pointerType === 'mouse' || event.pointerType === 'pen';
         this._writeFields(event, pick, pick);
         const stopped = this._emit3DChain(event, 'pointerover', pick);
-        if (isMouse) this._emit3DChain(event, 'mouseover', pick);
+        if (isMouse && this._emit3DChain(event, 'mouseover', pick)) this._stoppedMouseOverToken = event.nativeEvent;
         this._emitEnterLeaveWalk(event, pick, null, true, isMouse);
         if (record.overPath) this._releasePath(record.overPath);
         record.overPath = this._capturePath(pick);

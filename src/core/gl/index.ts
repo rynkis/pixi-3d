@@ -23,7 +23,6 @@ export * from './renderForwardBatchesGl';
 export * from './shader/globalBitGl';
 export * from './shader/MaterialSystemGl';
 export * from './shader/packGlBatchKey';
-export * from './shader/shadowGlobalBitGl';
 export * from './shader/texturesPluginGl';
 export * from './ShadowRenderPassGl';
 export * from './View3DPipeGl';

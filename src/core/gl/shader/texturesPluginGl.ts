@@ -1,5 +1,7 @@
+import { collectTextureNames } from '../../../materials/utils/validateMaterialTextureSlots';
 import { materialBindingsBit } from '../../shader/bits/materialBindingsBit';
 import type { MaterialShaderForm } from '../../shader/bits/materialBindingsBit';
+import { capitalize } from '../../shader/codegen/parseBindingType';
 import type { ShaderCompilerPlugin } from '../../shader/ShaderCompilerPlugin';
 
 function textureGetters(funcName: string, index: number, isFragment: boolean): string[] {
@@ -11,7 +13,9 @@ function textureGetters(funcName: string, index: number, isFragment: boolean): s
 
 /**
  * Adds the same `materialBindingsBit` as `createTexturesPluginGpu`, sampler entries included, so both backends give
- * texture `t` the same binding index
+ * texture `t` the same binding index. The `<name>UV` lines index `context.inputs.textureUvSets` by texture position,
+ * which `validateMaterialTextureSlots` holds to the material's slot order.
+ * A template with no `vUV` or `vUV1` varying, such as a pass's own, gets no `<name>UV` line that would read it
  * @internal
  */
 export function createTexturesPluginGl(form: MaterialShaderForm): ShaderCompilerPlugin {
@@ -23,20 +27,20 @@ export function createTexturesPluginGl(form: MaterialShaderForm): ShaderCompiler
     },
 
     injectCode(context): Record<string, string> {
-      let nextIndex = 0;
+      const names = collectTextureNames(context.bits);
+      const uvSets = context.inputs.textureUvSets;
+      const varyings = new Set(context.bits.flatMap((bit) => Object.keys(bit.interStage ?? {})));
       const lines: string[] = [];
+      const uvLines: string[] = [];
       const isFragment = context.stage === 'fragment';
 
-      for (const bit of context.bits) {
-        if (!bit.textures) continue;
-        for (const name of bit.textures) {
-          const funcName = `sample${name[0].toUpperCase()}${name.slice(1)}`;
-          lines.push(...textureGetters(funcName, nextIndex, isFragment));
-          nextIndex++;
-        }
+      for (let i = 0; i < names.length; i++) {
+        lines.push(...textureGetters(`sample${capitalize(names[i])}`, i, isFragment));
+        const varying = uvSets?.[i] === 1 ? 'vUV1' : 'vUV';
+        if (isFragment && varyings.has(varying)) uvLines.push(`vec2 ${names[i]}UV = ${varying};`);
       }
 
-      return { textureGetters: lines.join('\n') };
+      return { textureGetters: lines.join('\n'), material: uvLines.join('\n  ') };
     },
   };
 }

@@ -103,7 +103,7 @@ const boxes = new BatchedMesh3D({
 boxes.setInstanceDataAt(i, 'tint', 1, 0.2, 0.2, 1); // always four numbers; uploads on next render
 ```
 
-For every slot each frame, write into the shared array and call `update()` once. Always read `stride`, `offset` and `fields`; never hard-code them. `boxes.instanceData` throws if the batch was built without the `instanceData` option. The shadow pass doesn't run material bits, so shadows ignore anything a bit does to the shape.
+For every slot each frame, write into the shared array and call `update()` once. Always read `stride`, `offset` and `fields`; never hard-code them. `boxes.instanceData` throws if the batch was built without the `instanceData` option. Shadows follow what a bit does to the shape only when the bit sets `level: 'shape'`; without it they stay at the rest pose.
 
 ```ts
 const { data, stride, offset, fields } = boxes.instanceData;
@@ -149,7 +149,7 @@ function spawn(x: number, y: number, z: number): number {
 
 A batch does not frustum-cull by default (`cull: 'off'`), whatever the view's setting. Turn it on for batches spread well beyond the screen: `new BatchedMesh3D({ size: 50_000, cull: 'gpu' })` or `forest.cull = 'cpu'` later.
 
-Plain `Mesh3D` nodes that share one geometry, the same kind of material and the same texture sources (frames of one sprite sheet or atlas count as one source) (`new Mesh3D({ geometry: cube, material: palette[i % 4] })` in a loop) are already batched by the view into instanced draws: one per geometry on WebGL whatever the colours, one per material on WebGPU until a geometry needs more than 16. They keep per-node features: picking, `lookAt`, children, animation, and the view's culling (`'gpu'` by default). Reach for `BatchedMesh3D` when you have tens of thousands of copies, rewrite every transform every frame, or need per-instance shader values.
+Plain `Mesh3D` nodes that share one geometry, the same kind of material and the same texture sources (frames of one sprite sheet or atlas count as one source) (`new Mesh3D({ geometry: cube, material: palette[i % 4] })` in a loop) are already batched by the view into instanced draws: one per material, until a geometry needs more than 16, which then draw as one. They keep per-node features: picking, `lookAt`, children, animation, and the view's culling (`'gpu'` by default). Reach for `BatchedMesh3D` when you have tens of thousands of copies, rewrite every transform every frame, or need per-instance shader values.
 
 ## Level of detail
 
