@@ -4,16 +4,25 @@ import type { CascadeSlot } from './render-passes/shadow/shadowPassUtils';
 const FLOATS_PER_SHADOW_SLOT = 24;
 
 /**
- * Packs one slot at `offset`, in the layout `ShadowDataStructGl` and `shadowBitsGpu` read; an unused split is 1e30,
- * not 0, so the shaders' `step(splits, viewDepth)` never counts it as crossed
+ * Both shadow shaders read the first point face's origin and normal bias in place of cascade splits
+ * and rely on 1e30 for unused splits so `step(splits, viewDepth)` never counts them as crossed
  */
-function writeCascadeSlot(slot: CascadeSlot, buffer: Float32Array, offset: number): void {
+function writeCascadeSlot(slot: CascadeSlot, buffer: Float32Array, offset: number, isFirstPointFace: boolean): void {
   buffer.set(slot.cameraData.viewProjection.elements, offset);
 
   buffer[offset + 16] = slot.bias;
   buffer[offset + 17] = slot.normalBias;
   buffer[offset + 18] = slot.mapSize;
   buffer[offset + 19] = slot.cascadeCount;
+
+  if (isFirstPointFace) {
+    const position = slot.cameraData.position;
+    buffer[offset + 20] = position.x;
+    buffer[offset + 21] = position.y;
+    buffer[offset + 22] = position.z;
+    buffer[offset + 23] = slot.normalBias;
+    return;
+  }
 
   const splits = slot.splits;
   buffer[offset + 20] = splits?.[0] ?? 1e30;
@@ -41,8 +50,8 @@ export class ShadowDataList {
     this._count = 0;
   }
 
-  public add(slot: CascadeSlot): void {
-    writeCascadeSlot(slot, this.data, this._count * FLOATS_PER_SHADOW_SLOT);
+  public add(slot: CascadeSlot, isFirstPointFace: boolean): void {
+    writeCascadeSlot(slot, this.data, this._count * FLOATS_PER_SHADOW_SLOT, isFirstPointFace);
     this._count++;
   }
 }

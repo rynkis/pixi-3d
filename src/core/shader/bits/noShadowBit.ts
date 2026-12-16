@@ -12,6 +12,7 @@ export const noShadowBit: ShaderBit = {
     fn calculateShadow(
       shadowDataIndex: f32,
       cascadeCount: f32,
+      kind: f32,
       worldPos: vec3<f32>,
       normal: vec3<f32>,
       NdotL: f32

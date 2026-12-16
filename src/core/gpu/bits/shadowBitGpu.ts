@@ -16,7 +16,7 @@ function pcfBody(taps: readonly ShadowTap[]): string {
   if (spread) lines.push('      let texel = 1.0 / sp.z;');
 
   taps.forEach(([x, y], i) => {
-    const coord = x === 0 && y === 0 ? 'uv' : `uv + vec2<f32>(${fmt(x)}, ${fmt(y)}) * texel`;
+    const coord = x === 0 && y === 0 ? 'uv' : `uv + vec2<f32>(${fmt(x)}, ${fmt(y)}) * texel * SHADOW_BLUR`;
     lines.push(
       `      ${i === 0 ? 'var s = ' : 's += '}textureSampleCompareLevel(uShadowMap, uShadowSampler, ${coord}, idx, d);`,
     );
@@ -51,14 +51,18 @@ function cascadeBlend(fraction: number): string {
 }
 
 /**
- * Reads `uShadowData` as `ShadowDataList` lays it out. `calculateShadow` takes two floats, not the
- * `Light` struct, which an Adreno 8xx phone in Chrome misread when passed by value, drawing black.
+ * Reads `uShadowData` as `ShadowDataList` lays it out. `calculateShadow` takes its light values as
+ * separate arguments, not the `Light` struct, which an Adreno 8xx phone in Chrome misread when
+ * passed by value, drawing black.
  * Dividing the bias by `w` makes it a fraction of the surface's distance from a spot light only
  * while `updateSpotShadowMatrices` keeps the near plane at 1.
  */
 function createShadowBitGpu(filter: ShadowFilter): ShaderBit {
   return {
     name: `shadow:${filter}`,
+    overrideDefs: {
+      SHADOW_BLUR: { type: 'f32', default: 1 },
+    },
     bindings: {
       global: {
         uShadowMap: 'texture_depth_2d_array',
@@ -68,12 +72,7 @@ function createShadowBitGpu(filter: ShadowFilter): ShaderBit {
     },
     gpu: {
       header: /*wgsl*/ `
-    fn sampleShadowAtIndex(
-      idx: i32,
-      worldPos: vec3<f32>,
-      normal: vec3<f32>,
-      NdotL: f32,
-    ) -> f32 {
+    fn sampleBiasedShadow(idx: i32, biasedPos: vec3<f32>) -> f32 {
       let slot = idx * 6;
       let lightSpaceMatrix = mat4x4<f32>(
         global.uShadowData[slot],
@@ -83,7 +82,6 @@ function createShadowBitGpu(filter: ShadowFilter): ShaderBit {
       );
       let sp = global.uShadowData[slot + 4];
 
-      let biasedPos = worldPos + normal * (sp.y * (1.0 - NdotL));
       let lsp = lightSpaceMatrix * vec4<f32>(biasedPos, 1.0);
       let proj = lsp.xyz / lsp.w;
 
@@ -98,9 +96,16 @@ function createShadowBitGpu(filter: ShadowFilter): ShaderBit {
 ${pcfBody(SHADOW_TAPS[filter])}
     }
 
+    fn sampleShadowAtIndex(idx: i32, worldPos: vec3<f32>, normal: vec3<f32>, NdotL: f32) -> f32 {
+      let normalBias = global.uShadowData[idx * 6 + 4].y;
+      let biasedPos = worldPos + normal * (normalBias * (1.0 - NdotL));
+      return sampleBiasedShadow(idx, biasedPos);
+    }
+
     fn calculateShadow(
       shadowDataIndex: f32,
       cascadeCount: f32,
+      kind: f32,
       worldPos: vec3<f32>,
       normal: vec3<f32>,
       NdotL: f32
@@ -109,6 +114,23 @@ ${pcfBody(SHADOW_TAPS[filter])}
 
       if (baseIndex == -1) {
         return 1.0;
+      }
+
+      if (kind == LIGHT_POINT) {
+        let originAndBias = global.uShadowData[baseIndex * 6 + 5];
+        let shadowNdotL = max(dot(normal, normalize(originAndBias.xyz - worldPos)), 0.0);
+        let biasedPos = worldPos + normal * (originAndBias.w * (1.0 - shadowNdotL));
+        let pd = biasedPos - originAndBias.xyz;
+        let apd = abs(pd);
+        var face = 0;
+        if (apd.x >= apd.y && apd.x >= apd.z) {
+          face = select(1, 0, pd.x >= 0.0);
+        } else if (apd.y >= apd.z) {
+          face = select(3, 2, pd.y >= 0.0);
+        } else {
+          face = select(5, 4, pd.z >= 0.0);
+        }
+        return sampleBiasedShadow(baseIndex + face, biasedPos);
       }
 
       let last = i32(cascadeCount) - 1;

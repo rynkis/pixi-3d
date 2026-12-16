@@ -509,7 +509,7 @@ export abstract class ShadowRenderPassBase<
     this.updateLightShadowData(light, view3d);
 
     const cascades = this.getShadowGPUData(light).cascades!;
-    for (let c = 0; c < slots; c++) list.add(cascades[c]);
+    for (let c = 0; c < slots; c++) list.add(cascades[c], c === 0 && light.type === 'point');
   }
 
   /**

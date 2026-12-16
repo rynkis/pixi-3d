@@ -238,7 +238,14 @@ ${opts.preLighting?.gpu ?? ''}
     let nDotL = max(dot(normal, lightDir), 0.0);
     if (nDotL <= 0.0) { continue; }
 
-    let shadow = calculateShadow(light.shadowDataIndex, light.cascadeCount, input.vPosition, normal, nDotL);
+    let shadow = calculateShadow(
+      light.shadowDataIndex,
+      light.cascadeCount,
+      light.kind,
+      input.vPosition,
+      normal,
+      nDotL
+    );
 
 ${opts.perLight.gpu ?? ''}
 {{fragmentLobePerLight}}

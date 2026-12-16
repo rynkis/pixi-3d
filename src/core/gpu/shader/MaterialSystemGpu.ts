@@ -556,6 +556,7 @@ export class MaterialSystemGpu {
       bitsGpu,
       template: ownTemplate ?? template,
       overrides: {
+        ...declaredOverrides({ SHADOW_BLUR: view3d.shadowBlur }, bitsGpu),
         ...(filtered && materialOverrides ? declaredOverrides(materialOverrides, bitsGpu) : materialOverrides),
         ...ownDescriptor?.overrides,
       },

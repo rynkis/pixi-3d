@@ -91,8 +91,7 @@ function createShadowBitGl(filter: ShadowFilter): ShaderBit {
       return sd;
     }
 
-    float sampleShadowLayer(int layer, mat4 lightSpaceMatrix, vec3 worldPos, vec3 normal, vec3 params, float NdotL) {
-      vec3 biasedPos = worldPos + normal * (params.y * (1.0 - NdotL));
+    float sampleBiasedShadow(int layer, mat4 lightSpaceMatrix, vec3 biasedPos, vec3 params) {
       vec4 lightSpacePos = lightSpaceMatrix * vec4(biasedPos, 1.0);
       vec3 projPos = lightSpacePos.xyz / lightSpacePos.w;
 
@@ -107,6 +106,11 @@ function createShadowBitGl(filter: ShadowFilter): ShaderBit {
 ${pcfBody(SHADOW_TAPS[filter])}
     }
 
+    float sampleShadowLayer(int layer, mat4 lightSpaceMatrix, vec3 worldPos, vec3 normal, vec3 params, float NdotL) {
+      vec3 biasedPos = worldPos + normal * (params.y * (1.0 - NdotL));
+      return sampleBiasedShadow(layer, lightSpaceMatrix, biasedPos, params);
+    }
+
     float calculateShadow(
       Light light,
       vec3 worldPos,
@@ -119,8 +123,11 @@ ${pcfBody(SHADOW_TAPS[filter])}
         return 1.0;
       }
 
-      if (light.type == 1.0) {
-        vec3 pd = worldPos - light.position;
+      if (light.type == LIGHT_POINT) {
+        vec4 originAndBias = uShadowData[baseIndex * 6 + 5];
+        float shadowNdotL = max(dot(normal, normalize(originAndBias.xyz - worldPos)), 0.0);
+        vec3 biasedPos = worldPos + normal * (originAndBias.w * (1.0 - shadowNdotL));
+        vec3 pd = biasedPos - originAndBias.xyz;
         vec3 apd = abs(pd);
         int face;
         if (apd.x >= apd.y && apd.x >= apd.z) face = pd.x >= 0.0 ? 0 : 1;
@@ -128,13 +135,7 @@ ${pcfBody(SHADOW_TAPS[filter])}
         else face = pd.z >= 0.0 ? 4 : 5;
         int pidx = baseIndex + face;
         ShadowData psd = getShadowData(pidx);
-        vec3 pBiased = worldPos + normal * (psd.shadowParams.y * (1.0 - NdotL));
-        vec4 pLsp = psd.lightSpaceMatrix * vec4(pBiased, 1.0);
-        vec3 pProj = pLsp.xyz / pLsp.w;
-        vec2 pUv = clamp(pProj.xy * 0.5 + 0.5, 0.0, 1.0);
-        float pDepth = pProj.z * 0.5 + 0.5;
-        float pCur = pDepth - psd.shadowParams.x;
-        return texture(uShadowMap, vec4(pUv, float(pidx), pCur));
+        return sampleBiasedShadow(pidx, psd.lightSpaceMatrix, biasedPos, psd.shadowParams.xyz);
       }
 
       ShadowData base = getShadowData(baseIndex);

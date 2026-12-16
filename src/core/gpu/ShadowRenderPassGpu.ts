@@ -36,7 +36,7 @@ export class ShadowRenderPassGpu extends ShadowRenderPassBase<View3DPipeGpu, Sha
     const shadowState = stateFor3D();
     shadowState.depthTest = true;
     shadowState.depthMask = true;
-    shadowState.culling = true;
+    shadowState.culling = false;
     shadowState.clockwiseFrontFace = false;
     shadowState.blend = false;
 
